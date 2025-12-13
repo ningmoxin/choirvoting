@@ -49,7 +49,7 @@
       votingEnd: new Date('2026-01-15T18:00:00'),
       adminCode: 'admin2025',
       title: '第十屆總幹事票選',
-      storageKey: 'choir_voting_2025'  // 用於本地儲存的 key
+      storageKey: 'choir_voting_2025'
     };
 
     var firebaseConfig = {
@@ -65,7 +65,7 @@
 
     var db = null;
     var state = {
-      page: 'voting',  // 直接進入投票頁
+      page: 'voting',
       selected: [],
       results: {},
       total: 0,
@@ -80,7 +80,6 @@
       adminInput: ''
     };
 
-    // 檢查此裝置是否已投票
     function checkDeviceVoted() {
       try {
         var voted = localStorage.getItem(CONFIG.storageKey);
@@ -90,12 +89,21 @@
       }
     }
 
-    // 標記此裝置已投票
     function markDeviceVoted() {
       try {
         localStorage.setItem(CONFIG.storageKey, 'true');
       } catch (e) {
         console.log('無法儲存投票狀態');
+      }
+    }
+
+    // 清除此裝置的投票限制
+    function clearDeviceVoted() {
+      try {
+        localStorage.removeItem(CONFIG.storageKey);
+        return true;
+      } catch (e) {
+        return false;
       }
     }
 
@@ -150,7 +158,6 @@
         render();
       });
 
-      // 檢查裝置是否已投票
       state.hasVoted = checkDeviceVoted();
       if (state.hasVoted) {
         state.page = 'voted';
@@ -193,7 +200,6 @@
         return;
       }
 
-      // 再次檢查是否已投票
       if (checkDeviceVoted()) {
         alert('您已經投過票了！');
         state.page = 'voted';
@@ -219,7 +225,6 @@
 
       updates['votes/total'] = state.total + 1;
 
-      // 匿名記錄（不記錄任何個人資訊）
       var recordKey = db.ref('votes/records').push().key;
       updates['votes/records/' + recordKey] = {
         voted: state.selected.map(function(id) {
@@ -229,7 +234,6 @@
       };
 
       db.ref().update(updates).then(function() {
-        // 標記裝置已投票
         markDeviceVoted();
         state.hasVoted = true;
         state.page = 'voted';
@@ -260,11 +264,25 @@
         CONFIG.candidates.forEach(function(c) { state.results[c.id] = 0; });
         state.total = 0;
         state.records = [];
-        alert('已重置所有投票數據\n\n注意：各裝置的投票限制需清除瀏覽器資料才能重置');
+        alert('已重置所有投票數據');
         render();
       }).catch(function(e) {
         alert('失敗: ' + e.message);
       });
+    }
+
+    // 清除此裝置限制
+    function clearThisDevice() {
+      if (!confirm('確定要清除此裝置的投票限制？\n\n清除後此裝置可以重新投票')) return;
+      
+      if (clearDeviceVoted()) {
+        state.hasVoted = false;
+        state.selected = [];
+        alert('已清除此裝置的投票限制');
+        render();
+      } else {
+        alert('清除失敗');
+      }
     }
 
     function exportCSV() {
@@ -304,7 +322,6 @@
       }
 
       if (state.page === 'voting') {
-        // 已投票過
         if (state.hasVoted) {
           state.page = 'voted';
           render();
@@ -320,10 +337,6 @@
         app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-5"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-6 mb-5 text-center"><h1 class="text-teal-700 text-2xl font-bold mb-2">🗳️ ' + CONFIG.title + '</h1><p class="text-gray-500 mb-4">請選擇 <span class="text-red-500 font-bold text-xl">' + CONFIG.maxVotes + '</span> 位候選人</p><div class="bg-teal-50 p-3 rounded-xl text-teal-700">⏰ 剩餘時間：' + state.remaining + '</div>' + (ended ? '<div class="mt-3 p-3 bg-red-100 text-red-600 rounded-lg">投票已截止</div>' : '') + '</div><div class="rounded-xl p-4 mb-5 text-center font-bold ' + (state.selected.length === CONFIG.maxVotes ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700') + '">已選擇 ' + state.selected.length + ' / ' + CONFIG.maxVotes + ' 位</div>' + candidatesHTML + '<button id="submitBtn" class="w-full p-5 text-xl font-bold text-white rounded-xl ' + (state.selected.length > 0 && !ended ? 'bg-gradient-to-r from-teal-500 to-teal-600 cursor-pointer shadow-lg' : 'bg-gray-300 cursor-not-allowed') + '" ' + (ended ? 'disabled' : '') + '>確認送出投票</button><p class="text-center text-white/50 text-sm mt-4">⚠️ 匿名投票，每個裝置僅能投票一次</p><div class="text-center mt-6"><button id="adminBtn" class="text-white/30 text-sm hover:text-white/60">管理員登入</button></div></div></div>';
       }
       else if (state.page === 'voted') {
-        var votedNames = state.selected.length > 0 ? state.selected.map(function(id) {
-          return CONFIG.candidates.find(function(c) { return c.id === id; }).name;
-        }).join('、') : '（已記錄）';
-        
         app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-10 max-w-md w-full text-center"><div class="text-7xl mb-6">✅</div><h1 class="text-green-600 text-2xl font-bold mb-4">投票完成！</h1><p class="text-gray-500 mb-2">感謝您的參與</p><p class="text-gray-400 text-sm">您已在此裝置完成投票</p><div class="mt-8"><button id="adminBtn" class="text-gray-400 text-sm hover:text-gray-600">管理員登入</button></div></div></div>';
       }
       else if (state.page === 'results') {
@@ -341,7 +354,10 @@
           rankingsHTML += '<div class="bg-white rounded-xl p-5 mb-4 flex items-center gap-5 ' + (i === 0 ? 'ring-4 ring-yellow-400' : '') + '"><div class="w-14 h-14 rounded-full flex items-center justify-center text-white font-bold text-2xl shrink-0 ' + bgColor + '">' + (i + 1) + '</div><div class="flex-1"><div class="font-bold text-teal-700 text-xl">' + c.name + (i === 0 ? ' 👑' : '') + '</div><div class="text-gray-500 text-sm">' + c.title + '</div><div class="mt-2 bg-gray-200 rounded-full h-6 overflow-hidden"><div class="h-full rounded-full ' + barColor + '" style="width:' + percent + '%"></div></div></div><div class="text-right"><div class="text-3xl font-bold text-teal-700">' + c.votes + '</div><div class="text-gray-400">票</div></div></div>';
         });
 
-        var adminHTML = '<div class="mt-4 flex flex-wrap justify-center gap-3"><button id="toggleRecords" class="px-5 py-2 bg-teal-600 text-white rounded-lg">' + (state.showRecords ? '隱藏紀錄' : '投票紀錄') + '</button><button id="exportBtn" class="px-5 py-2 bg-blue-500 text-white rounded-lg">匯出 CSV</button><button id="resetBtn" class="px-5 py-2 bg-red-500 text-white rounded-lg">重置投票</button><button id="logoutBtn" class="px-5 py-2 bg-gray-500 text-white rounded-lg">登出</button></div>';
+        // 此裝置狀態
+        var deviceStatus = state.hasVoted ? '🔴 已投票' : '🟢 未投票';
+
+        var adminHTML = '<div class="mt-2 text-sm text-gray-500">此裝置狀態：' + deviceStatus + '</div><div class="mt-4 flex flex-wrap justify-center gap-3"><button id="toggleRecords" class="px-4 py-2 bg-teal-600 text-white rounded-lg text-sm">' + (state.showRecords ? '隱藏紀錄' : '投票紀錄') + '</button><button id="exportBtn" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm">匯出 CSV</button><button id="clearDeviceBtn" class="px-4 py-2 bg-orange-500 text-white rounded-lg text-sm">清除此裝置限制</button><button id="resetBtn" class="px-4 py-2 bg-red-500 text-white rounded-lg text-sm">重置所有投票</button><button id="logoutBtn" class="px-4 py-2 bg-gray-500 text-white rounded-lg text-sm">登出</button></div>';
 
         var recordsHTML = '';
         if (state.showRecords) {
@@ -390,6 +406,9 @@
       var exportBtn = document.getElementById('exportBtn');
       if (exportBtn) exportBtn.onclick = exportCSV;
 
+      var clearDeviceBtn = document.getElementById('clearDeviceBtn');
+      if (clearDeviceBtn) clearDeviceBtn.onclick = clearThisDevice;
+
       var resetBtn = document.getElementById('resetBtn');
       if (resetBtn) resetBtn.onclick = resetVotes;
 
@@ -397,6 +416,7 @@
       if (logoutBtn) logoutBtn.onclick = function() { 
         state.isAdmin = false; 
         state.showRecords = false;
+        state.hasVoted = checkDeviceVoted();
         state.page = state.hasVoted ? 'voted' : 'voting'; 
         render(); 
       };
