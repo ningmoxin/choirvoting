@@ -21,29 +21,23 @@
   <script type="text/babel">
     const { useState, useEffect } = React;
 
-    // Firebase 設定 - 請替換成您的設定
+    // Firebase 設定
     const firebaseConfig = {
-      apiKey: "AIzaSyDemo-REPLACE-WITH-YOUR-KEY",
-      authDomain: "your-app.firebaseapp.com",
-      databaseURL: "https://your-app-default-rtdb.firebaseio.com",
-      projectId: "your-app",
-      storageBucket: "your-app.appspot.com",
-      messagingSenderId: "123456789",
-      appId: "1:123456789:web:abcdef"
+      apiKey: "AIzaSyCt_JzIcpwV5Yvto_vDIr47T9QGmcFtXJ0",
+      authDomain: "choirvoting.firebaseapp.com",
+      databaseURL: "https://choirvoting-default-rtdb.firebaseio.com",
+      projectId: "choirvoting",
+      storageBucket: "choirvoting.firebasestorage.app",
+      messagingSenderId: "360962422706",
+      appId: "1:360962422706:web:30d9a19b61786dd6b016ab"
     };
 
-    // 初始化 Firebase（若設定正確）
-    let database = null;
-    try {
-      if (!firebaseConfig.apiKey.includes('REPLACE')) {
-        firebase.initializeApp(firebaseConfig);
-        database = firebase.database();
-      }
-    } catch (e) {
-      console.log('使用本地儲存模式');
-    }
+    // 初始化 Firebase
+    firebase.initializeApp(firebaseConfig);
+    const database = firebase.database();
 
     function VotingApp() {
+      // ========== 設定區（可自行修改）==========
       const candidates = [
         { id: 1, name: '王大明', title: '財務組組長', slogan: '透明財務，專業服務' },
         { id: 2, name: '李小華', title: '活動組組長', slogan: '創新活動，凝聚向心' },
@@ -52,42 +46,68 @@
         { id: 5, name: '林雅婷', title: '資訊組組長', slogan: '數位轉型，智慧社區' },
       ];
 
-      const MAX_VOTES = 2;
-      const VOTING_END = new Date('2025-01-15T18:00:00');
-      const ADMIN_CODE = 'admin2025';
+      const MAX_VOTES = 2;                              // 每人可投票數
+      const VOTING_END = new Date('2025-01-15T18:00:00'); // 投票截止時間
+      const ADMIN_CODE = 'admin2025';                   // 管理員密碼
+      // =========================================
 
       const [selected, setSelected] = useState([]);
       const [hasVoted, setHasVoted] = useState(false);
       const [ended, setEnded] = useState(false);
       const [showResults, setShowResults] = useState(false);
-      const [results, setResults] = useState({1:0, 2:0, 3:0, 4:0, 5:0});
+      const [results, setResults] = useState({});
       const [remaining, setRemaining] = useState('');
       const [token, setToken] = useState('');
       const [valid, setValid] = useState(false);
       const [total, setTotal] = useState(0);
       const [loading, setLoading] = useState(true);
       const [isAdmin, setIsAdmin] = useState(false);
+      const [voteRecords, setVoteRecords] = useState([]);
+      const [showRecords, setShowRecords] = useState(false);
 
-      // 載入數據
+      // 初始化結果
       useEffect(() => {
-        const load = async () => {
-          if (database) {
-            database.ref('votes').on('value', (snap) => {
-              const data = snap.val() || {};
-              setResults(data.results || {1:0, 2:0, 3:0, 4:0, 5:0});
-              setTotal(data.total || 0);
-            });
-          } else {
-            const saved = localStorage.getItem('voting-data');
-            if (saved) {
-              const data = JSON.parse(saved);
-              setResults(data.results || {1:0, 2:0, 3:0, 4:0, 5:0});
-              setTotal(data.total || 0);
-            }
+        const initResults = {};
+        candidates.forEach(c => { initResults[c.id] = 0; });
+        setResults(initResults);
+      }, []);
+
+      // 載入 Firebase 數據（即時同步）
+      useEffect(() => {
+        // 監聽投票結果
+        database.ref('votes/results').on('value', (snap) => {
+          const data = snap.val();
+          if (data) {
+            setResults(prev => ({ ...prev, ...data }));
           }
-          setLoading(false);
+        });
+
+        // 監聽投票總數
+        database.ref('votes/total').on('value', (snap) => {
+          setTotal(snap.val() || 0);
+        });
+
+        // 監聽投票紀錄（管理員用）
+        database.ref('votes/records').on('value', (snap) => {
+          const data = snap.val();
+          if (data) {
+            const records = Object.entries(data).map(([key, val]) => ({
+              id: key,
+              ...val
+            })).sort((a, b) => b.timestamp - a.timestamp);
+            setVoteRecords(records);
+          } else {
+            setVoteRecords([]);
+          }
+        });
+
+        setLoading(false);
+
+        return () => {
+          database.ref('votes/results').off();
+          database.ref('votes/total').off();
+          database.ref('votes/records').off();
         };
-        load();
       }, []);
 
       // 檢查時間
@@ -101,15 +121,17 @@
             const d = Math.floor(diff / 86400000);
             const h = Math.floor((diff % 86400000) / 3600000);
             const m = Math.floor((diff % 3600000) / 60000);
-            setRemaining(`${d}天 ${h}時 ${m}分`);
+            const s = Math.floor((diff % 60000) / 1000);
+            setRemaining(`${d}天 ${h}時 ${m}分 ${s}秒`);
           }
         };
         check();
-        const t = setInterval(check, 60000);
+        const t = setInterval(check, 1000);
         return () => clearInterval(t);
       }, []);
 
-      const validate = () => {
+      // 驗證代碼
+      const validate = async () => {
         if (token === ADMIN_CODE) {
           setIsAdmin(true);
           setShowResults(true);
@@ -119,14 +141,17 @@
           alert('請輸入有效代碼（至少4碼）');
           return;
         }
-        const used = localStorage.getItem(`voted-${token}`);
-        if (used) {
-          alert('此代碼已使用');
+        
+        // 檢查是否已投票
+        const snapshot = await database.ref(`votes/used/${token}`).once('value');
+        if (snapshot.exists()) {
+          alert('此代碼已使用過，無法重複投票');
           return;
         }
         setValid(true);
       };
 
+      // 選擇候選人
       const toggle = (id) => {
         if (hasVoted || ended) return;
         if (selected.includes(id)) {
@@ -134,51 +159,97 @@
         } else if (selected.length < MAX_VOTES) {
           setSelected([...selected, id]);
         } else {
-          alert(`最多選 ${MAX_VOTES} 位`);
+          alert(`最多只能選擇 ${MAX_VOTES} 位候選人`);
         }
       };
 
+      // 送出投票
       const submit = async () => {
-        if (!selected.length) { alert('請選擇候選人'); return; }
-        const names = selected.map(id => candidates.find(c => c.id === id).name).join('、');
-        if (!confirm(`確定投給：${names}？`)) return;
-
-        const newResults = { ...results };
-        selected.forEach(id => { newResults[id] = (newResults[id] || 0) + 1; });
-        const newTotal = total + 1;
-
-        if (database) {
-          await database.ref('votes').set({ results: newResults, total: newTotal });
-        } else {
-          localStorage.setItem('voting-data', JSON.stringify({ results: newResults, total: newTotal }));
+        if (!selected.length) { 
+          alert('請至少選擇一位候選人'); 
+          return; 
         }
-        localStorage.setItem(`voted-${token}`, 'true');
-        setResults(newResults);
-        setTotal(newTotal);
-        setHasVoted(true);
+        
+        const names = selected.map(id => candidates.find(c => c.id === id).name).join('、');
+        if (!confirm(`確定投給：${names}？\n\n送出後無法修改！`)) return;
+
+        try {
+          // 再次檢查是否已投票（防止重複提交）
+          const snapshot = await database.ref(`votes/used/${token}`).once('value');
+          if (snapshot.exists()) {
+            alert('此代碼已使用過');
+            return;
+          }
+
+          // 更新票數
+          const updates = {};
+          selected.forEach(id => {
+            updates[`votes/results/${id}`] = (results[id] || 0) + 1;
+          });
+          
+          // 更新總人數
+          updates['votes/total'] = total + 1;
+          
+          // 標記代碼已使用
+          updates[`votes/used/${token}`] = {
+            timestamp: Date.now(),
+            voted: selected
+          };
+
+          // 新增投票紀錄
+          const recordKey = database.ref('votes/records').push().key;
+          updates[`votes/records/${recordKey}`] = {
+            token: token.substring(0, 2) + '***', // 隱藏部分代碼
+            voted: selected.map(id => candidates.find(c => c.id === id).name),
+            timestamp: Date.now()
+          };
+
+          await database.ref().update(updates);
+          setHasVoted(true);
+        } catch (e) {
+          console.error(e);
+          alert('投票失敗，請稍後再試');
+        }
       };
 
+      // 重置投票（管理員）
       const reset = async () => {
-        if (!confirm('確定清除所有數據？')) return;
-        const empty = { results: {1:0,2:0,3:0,4:0,5:0}, total: 0 };
-        if (database) {
-          await database.ref('votes').set(empty);
-        } else {
-          localStorage.setItem('voting-data', JSON.stringify(empty));
+        if (!confirm('⚠️ 確定要清除所有投票數據？\n\n此操作無法復原！')) return;
+        if (!confirm('再次確認：真的要刪除所有投票紀錄嗎？')) return;
+        
+        try {
+          await database.ref('votes').remove();
+          alert('已重置所有投票');
+        } catch (e) {
+          alert('重置失敗');
         }
-        setResults(empty.results);
-        setTotal(0);
+      };
+
+      // 匯出紀錄（管理員）
+      const exportRecords = () => {
+        let csv = '時間,代碼,投給\n';
+        voteRecords.forEach(r => {
+          const time = new Date(r.timestamp).toLocaleString('zh-TW');
+          csv += `${time},${r.token},"${r.voted.join('、')}"\n`;
+        });
+        
+        const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `投票紀錄_${new Date().toLocaleDateString('zh-TW')}.csv`;
+        a.click();
       };
 
       if (loading) {
         return (
-          <div className="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center text-white text-xl">
-            載入中...
+          <div className="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center">
+            <div className="text-white text-xl">載入中...</div>
           </div>
         );
       }
 
-      // 登入頁
+      // ========== 登入頁 ==========
       if (!valid && !isAdmin) {
         return (
           <div className="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5">
@@ -190,54 +261,110 @@
                 type="text"
                 placeholder="投票代碼"
                 value={token}
-                onChange={(e) => setToken(e.target.value)}
+                onChange={(e) => setToken(e.target.value.toUpperCase())}
                 onKeyPress={(e) => e.key === 'Enter' && validate()}
-                className="w-full p-4 text-xl border-2 border-gray-200 rounded-xl mb-5 text-center tracking-widest focus:border-teal-500 focus:outline-none"
+                className="w-full p-4 text-xl border-2 border-gray-200 rounded-xl mb-5 text-center tracking-widest focus:border-teal-500 focus:outline-none uppercase"
+                autoComplete="off"
               />
               <button onClick={validate} className="w-full p-4 text-xl bg-teal-700 text-white rounded-xl font-bold hover:bg-teal-800 transition">
                 進入投票
               </button>
-              <p className="text-gray-400 mt-6 text-sm">代碼已透過 Email 寄送</p>
+              <p className="text-gray-400 mt-6 text-sm">投票代碼已透過 Email 或簡訊寄送</p>
+              {ended && (
+                <div className="mt-4 p-3 bg-red-100 text-red-600 rounded-lg">
+                  投票已截止
+                </div>
+              )}
             </div>
           </div>
         );
       }
 
-      // 結果頁
+      // ========== 管理員/結果頁 ==========
       if (showResults || ended) {
         const sorted = Object.entries(results)
-          .map(([id, v]) => ({ ...candidates.find(c => c.id === +id), votes: v }))
+          .filter(([id]) => candidates.find(c => c.id === +id))
+          .map(([id, v]) => ({ ...candidates.find(c => c.id === +id), votes: v || 0 }))
           .sort((a, b) => b.votes - a.votes);
-        const max = Math.max(...Object.values(results), 1);
+        const max = Math.max(...sorted.map(s => s.votes), 1);
 
         return (
           <div className="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-5">
             <div className="max-w-2xl mx-auto">
               <div className="bg-white rounded-2xl p-8 mb-6 text-center">
                 <div className="text-6xl mb-4">{isAdmin ? '⚙️' : '🏆'}</div>
-                <h1 className="text-teal-700 text-2xl font-bold mb-2">{isAdmin ? '管理員面板' : '投票結果'}</h1>
-                <p className="text-gray-500 text-lg">總投票：{total} 人</p>
+                <h1 className="text-teal-700 text-2xl font-bold mb-2">
+                  {isAdmin ? '管理員面板' : '投票結果'}
+                </h1>
+                <p className="text-gray-500 text-lg">總投票人數：<span className="font-bold text-teal-700">{total}</span> 人</p>
+                
                 {isAdmin && (
-                  <button onClick={reset} className="mt-4 px-6 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">
-                    重置投票
-                  </button>
+                  <div className="mt-4 flex flex-wrap justify-center gap-3">
+                    <button onClick={() => setShowRecords(!showRecords)} 
+                      className="px-5 py-2 bg-teal-600 text-white rounded-lg hover:bg-teal-700">
+                      {showRecords ? '隱藏紀錄' : '查看紀錄'}
+                    </button>
+                    <button onClick={exportRecords} 
+                      className="px-5 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600">
+                      匯出 CSV
+                    </button>
+                    <button onClick={reset} 
+                      className="px-5 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">
+                      重置投票
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {/* 投票紀錄（管理員） */}
+              {isAdmin && showRecords && (
+                <div className="bg-white rounded-xl p-5 mb-6">
+                  <h2 className="font-bold text-teal-700 mb-3">投票紀錄（共 {voteRecords.length} 筆）</h2>
+                  <div className="max-h-64 overflow-y-auto">
+                    {voteRecords.length === 0 ? (
+                      <p className="text-gray-400 text-center py-4">尚無投票紀錄</p>
+                    ) : (
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-100">
+                          <tr>
+                            <th className="p-2 text-left">時間</th>
+                            <th className="p-2 text-left">代碼</th>
+                            <th className="p-2 text-left">投給</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {voteRecords.map((r, i) => (
+                            <tr key={r.id} className={i % 2 ? 'bg-gray-50' : ''}>
+                              <td className="p-2">{new Date(r.timestamp).toLocaleString('zh-TW')}</td>
+                              <td className="p-2 font-mono">{r.token}</td>
+                              <td className="p-2">{r.voted.join('、')}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 票數排名 */}
               {sorted.map((c, i) => (
                 <div key={c.id} className={`bg-white rounded-xl p-5 mb-4 flex items-center gap-5 ${i === 0 ? 'ring-4 ring-yellow-400' : ''}`}>
-                  <div className={`w-14 h-14 rounded-full flex items-center justify-center text-white font-bold text-2xl
+                  <div className={`w-14 h-14 rounded-full flex items-center justify-center text-white font-bold text-2xl shrink-0
                     ${i === 0 ? 'bg-gradient-to-br from-yellow-400 to-yellow-500' : i === 1 ? 'bg-gray-400' : i === 2 ? 'bg-amber-600' : 'bg-gray-300'}`}>
                     {i + 1}
                   </div>
-                  <div className="flex-1">
+                  <div className="flex-1 min-w-0">
                     <div className="font-bold text-teal-700 text-xl">{c.name} {i === 0 && '👑'}</div>
-                    <div className="text-gray-500">{c.title}</div>
+                    <div className="text-gray-500 text-sm">{c.title}</div>
                     <div className="mt-2 bg-gray-200 rounded-full h-6 overflow-hidden">
-                      <div className={`h-full rounded-full transition-all duration-1000 ${i === 0 ? 'bg-yellow-400' : 'bg-teal-400'}`}
-                        style={{ width: `${(c.votes / max) * 100}%` }} />
+                      <div 
+                        className={`h-full rounded-full transition-all duration-1000 ${i === 0 ? 'bg-yellow-400' : 'bg-teal-400'}`}
+                        style={{ width: `${(c.votes / max) * 100}%` }} 
+                      />
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <div className="text-3xl font-bold text-teal-700">{c.votes}</div>
                     <div className="text-gray-400">票</div>
                   </div>
@@ -248,40 +375,54 @@
         );
       }
 
-      // 完成頁
+      // ========== 投票完成頁 ==========
       if (hasVoted) {
         return (
           <div className="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5">
             <div className="bg-white rounded-2xl p-10 max-w-md w-full text-center">
               <div className="text-7xl mb-6">✅</div>
               <h1 className="text-green-600 text-2xl font-bold mb-4">投票完成！</h1>
-              <p className="text-gray-500">感謝您的參與</p>
-              <p className="text-gray-400 text-sm mt-2">結果將於截止後公布</p>
+              <p className="text-gray-500 mb-2">感謝您的參與</p>
+              <p className="text-gray-400 text-sm">投票結果將於截止後公布</p>
+              <div className="mt-6 p-4 bg-gray-100 rounded-xl">
+                <p className="text-gray-600 text-sm">您投給了：</p>
+                <p className="text-teal-700 font-bold mt-1">
+                  {selected.map(id => candidates.find(c => c.id === id).name).join('、')}
+                </p>
+              </div>
             </div>
           </div>
         );
       }
 
-      // 投票頁
+      // ========== 投票主頁面 ==========
       return (
         <div className="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-5">
           <div className="max-w-2xl mx-auto">
             <div className="bg-white rounded-2xl p-6 mb-5 text-center">
               <h1 className="text-teal-700 text-2xl font-bold mb-2">🗳️ 第十屆總幹事票選</h1>
-              <p className="text-gray-500 mb-4">請選擇 <span className="text-red-500 font-bold text-xl">{MAX_VOTES}</span> 位候選人</p>
-              <div className="bg-teal-50 p-3 rounded-xl text-teal-700">⏰ 剩餘時間：{remaining}</div>
+              <p className="text-gray-500 mb-4">
+                請選擇 <span className="text-red-500 font-bold text-xl">{MAX_VOTES}</span> 位候選人
+              </p>
+              <div className="bg-teal-50 p-3 rounded-xl text-teal-700">
+                ⏰ 剩餘時間：{remaining}
+              </div>
             </div>
 
-            <div className={`rounded-xl p-4 mb-5 text-center font-bold
+            <div className={`rounded-xl p-4 mb-5 text-center font-bold transition-all
               ${selected.length === MAX_VOTES ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}`}>
               已選擇 {selected.length} / {MAX_VOTES} 位
+              {selected.length === MAX_VOTES && ' ✓'}
             </div>
 
             {candidates.map(c => (
-              <div key={c.id} onClick={() => toggle(c.id)}
+              <div 
+                key={c.id} 
+                onClick={() => toggle(c.id)}
                 className={`bg-white rounded-xl p-5 mb-4 flex items-center gap-5 cursor-pointer transition-all
-                  ${selected.includes(c.id) ? 'ring-4 ring-teal-400 shadow-lg' : 'hover:shadow-md'}`}>
-                <div className={`w-14 h-14 rounded-full flex items-center justify-center text-white text-2xl font-bold transition-all
+                  ${selected.includes(c.id) ? 'ring-4 ring-teal-400 shadow-lg scale-[1.02]' : 'hover:shadow-md'}`}
+              >
+                <div className={`w-14 h-14 rounded-full flex items-center justify-center text-white text-2xl font-bold transition-all shrink-0
                   ${selected.includes(c.id) ? 'bg-teal-500' : 'bg-gray-300'}`}>
                   {selected.includes(c.id) ? '✓' : c.id}
                 </div>
@@ -293,12 +434,15 @@
               </div>
             ))}
 
-            <button onClick={submit} disabled={!selected.length}
+            <button 
+              onClick={submit} 
+              disabled={!selected.length}
               className={`w-full p-5 text-xl font-bold text-white rounded-xl transition-all
-                ${selected.length ? 'bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 cursor-pointer' : 'bg-gray-300 cursor-not-allowed'}`}>
+                ${selected.length ? 'bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 cursor-pointer shadow-lg' : 'bg-gray-300 cursor-not-allowed'}`}
+            >
               確認送出投票
             </button>
-            <p className="text-center text-white/50 text-sm mt-4">⚠️ 送出後無法修改</p>
+            <p className="text-center text-white/50 text-sm mt-4">⚠️ 送出後無法修改，請審慎選擇</p>
           </div>
         </div>
       );
