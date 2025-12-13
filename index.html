@@ -49,7 +49,8 @@
       votingEnd: new Date('2026-01-15T18:00:00'),
       adminCode: 'admin2025',
       title: '第十屆總幹事票選',
-      storageKey: 'choir_voting_2025'
+      storageKeyVoted: 'choir_voting_2025_voted',
+      storageKeyDeviceId: 'choir_voting_2025_device_id'
     };
 
     var firebaseConfig = {
@@ -70,19 +71,48 @@
       results: {},
       total: 0,
       records: [],
+      deviceRecords: {},
       isAdmin: false,
       showRecords: false,
+      showDevices: false,
       loading: true,
       error: null,
       remaining: '',
       hasVoted: false,
       showAdminLogin: false,
-      adminInput: ''
+      showClearConfirm: false,
+      adminInput: '',
+      clearInput: '',
+      deviceId: ''
     };
+
+    // 產生唯一裝置識別碼
+    function generateDeviceId() {
+      var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+      var id = '';
+      for (var i = 0; i < 8; i++) {
+        id += chars.charAt(Math.floor(Math.random() * chars.length));
+      }
+      return id;
+    }
+
+    // 取得或建立裝置識別碼
+    function getDeviceId() {
+      try {
+        var id = localStorage.getItem(CONFIG.storageKeyDeviceId);
+        if (!id) {
+          id = generateDeviceId();
+          localStorage.setItem(CONFIG.storageKeyDeviceId, id);
+        }
+        return id;
+      } catch (e) {
+        return 'UNKNOWN';
+      }
+    }
 
     function checkDeviceVoted() {
       try {
-        var voted = localStorage.getItem(CONFIG.storageKey);
+        var voted = localStorage.getItem(CONFIG.storageKeyVoted);
         return voted === 'true';
       } catch (e) {
         return false;
@@ -91,16 +121,15 @@
 
     function markDeviceVoted() {
       try {
-        localStorage.setItem(CONFIG.storageKey, 'true');
+        localStorage.setItem(CONFIG.storageKeyVoted, 'true');
       } catch (e) {
         console.log('無法儲存投票狀態');
       }
     }
 
-    // 清除此裝置的投票限制
     function clearDeviceVoted() {
       try {
-        localStorage.removeItem(CONFIG.storageKey);
+        localStorage.removeItem(CONFIG.storageKeyVoted);
         return true;
       } catch (e) {
         return false;
@@ -122,6 +151,9 @@
 
     function loadData() {
       if (!db) return;
+
+      // 取得裝置識別碼
+      state.deviceId = getDeviceId();
 
       CONFIG.candidates.forEach(function(c) {
         state.results[c.id] = 0;
@@ -150,11 +182,24 @@
         var data = snap.val();
         if (data) {
           state.records = Object.entries(data)
-            .map(function(entry) { return { id: entry[0], voted: entry[1].voted, timestamp: entry[1].timestamp }; })
+            .map(function(entry) { 
+              return { 
+                id: entry[0], 
+                voted: entry[1].voted, 
+                timestamp: entry[1].timestamp,
+                deviceId: entry[1].deviceId || '未知'
+              }; 
+            })
             .sort(function(a, b) { return b.timestamp - a.timestamp; });
         } else {
           state.records = [];
         }
+        render();
+      });
+
+      // 監聽裝置投票紀錄
+      db.ref('votes/devices').on('value', function(snap) {
+        state.deviceRecords = snap.val() || {};
         render();
       });
 
@@ -225,13 +270,28 @@
 
       updates['votes/total'] = state.total + 1;
 
+      // 投票紀錄（含裝置識別碼）
       var recordKey = db.ref('votes/records').push().key;
       updates['votes/records/' + recordKey] = {
         voted: state.selected.map(function(id) {
           return CONFIG.candidates.find(function(c) { return c.id === id; }).name;
         }),
-        timestamp: Date.now()
+        timestamp: Date.now(),
+        deviceId: state.deviceId
       };
+
+      // 更新裝置投票次數
+      var deviceData = state.deviceRecords[state.deviceId] || { count: 0, history: [] };
+      deviceData.count = (deviceData.count || 0) + 1;
+      deviceData.lastVote = Date.now();
+      if (!deviceData.history) deviceData.history = [];
+      deviceData.history.push({
+        timestamp: Date.now(),
+        voted: state.selected.map(function(id) {
+          return CONFIG.candidates.find(function(c) { return c.id === id; }).name;
+        })
+      });
+      updates['votes/devices/' + state.deviceId] = deviceData;
 
       db.ref().update(updates).then(function() {
         markDeviceVoted();
@@ -255,6 +315,26 @@
       }
     }
 
+    // 使用者自行清除（需輸入 clear）
+    function userClearDevice() {
+      if (state.clearInput.trim().toLowerCase() !== 'clear') {
+        alert('請輸入 clear 以確認清除');
+        return;
+      }
+      
+      if (clearDeviceVoted()) {
+        state.hasVoted = false;
+        state.selected = [];
+        state.showClearConfirm = false;
+        state.clearInput = '';
+        state.page = 'voting';
+        alert('已清除投票限制，您可以重新投票\n\n注意：系統會記錄此裝置的投票次數');
+        render();
+      } else {
+        alert('清除失敗');
+      }
+    }
+
     function resetVotes() {
       if (!confirm('⚠️ 確定要清除所有投票數據？')) return;
       if (!confirm('再次確認：真的要刪除嗎？')) return;
@@ -264,6 +344,7 @@
         CONFIG.candidates.forEach(function(c) { state.results[c.id] = 0; });
         state.total = 0;
         state.records = [];
+        state.deviceRecords = {};
         alert('已重置所有投票數據');
         render();
       }).catch(function(e) {
@@ -271,32 +352,35 @@
       });
     }
 
-    // 清除此裝置限制
-    function clearThisDevice() {
-      if (!confirm('確定要清除此裝置的投票限制？\n\n清除後此裝置可以重新投票')) return;
-      
-      if (clearDeviceVoted()) {
-        state.hasVoted = false;
-        state.selected = [];
-        alert('已清除此裝置的投票限制');
-        render();
-      } else {
-        alert('清除失敗');
-      }
-    }
-
     function exportCSV() {
-      var csv = '編號,時間,投給\n';
+      var csv = '編號,時間,裝置ID,投給\n';
       state.records.forEach(function(r, i) {
         var time = new Date(r.timestamp).toLocaleString('zh-TW');
-        csv += (i + 1) + ',' + time + ',"' + r.voted.join('、') + '"\n';
+        csv += (i + 1) + ',' + time + ',' + r.deviceId + ',"' + r.voted.join('、') + '"\n';
       });
 
       var blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
       var url = URL.createObjectURL(blob);
       var a = document.createElement('a');
       a.href = url;
-      a.download = '匿名投票紀錄.csv';
+      a.download = '投票紀錄.csv';
+      a.click();
+    }
+
+    function exportDevices() {
+      var csv = '裝置ID,投票次數,最後投票時間,是否重複\n';
+      Object.keys(state.deviceRecords).forEach(function(deviceId) {
+        var d = state.deviceRecords[deviceId];
+        var time = d.lastVote ? new Date(d.lastVote).toLocaleString('zh-TW') : '';
+        var isDup = d.count > 1 ? '是' : '否';
+        csv += deviceId + ',' + d.count + ',' + time + ',' + isDup + '\n';
+      });
+
+      var blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = '裝置投票統計.csv';
       a.click();
     }
 
@@ -321,6 +405,13 @@
         return;
       }
 
+      // 清除確認彈窗
+      if (state.showClearConfirm) {
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-10 max-w-md w-full text-center shadow-2xl"><div class="text-6xl mb-6">🔄</div><h1 class="text-orange-600 text-2xl font-bold mb-3">清除投票限制</h1><p class="text-gray-500 mb-2">請輸入 <span class="font-bold text-orange-600">clear</span> 以確認</p><p class="text-gray-400 text-sm mb-6">清除後可重新投票，但系統會記錄重複投票</p><input type="text" id="clearInput" placeholder="輸入 clear" class="w-full p-4 text-xl border-2 border-gray-200 rounded-xl mb-5 text-center focus:border-orange-500 focus:outline-none" autocomplete="off" /><div class="flex gap-3"><button id="clearCancelBtn" class="flex-1 p-4 text-lg bg-gray-200 text-gray-700 rounded-xl font-bold">取消</button><button id="clearConfirmBtn" class="flex-1 p-4 text-lg bg-orange-500 text-white rounded-xl font-bold">確認清除</button></div></div></div>';
+        bindEvents();
+        return;
+      }
+
       if (state.page === 'voting') {
         if (state.hasVoted) {
           state.page = 'voted';
@@ -337,7 +428,7 @@
         app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-5"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-6 mb-5 text-center"><h1 class="text-teal-700 text-2xl font-bold mb-2">🗳️ ' + CONFIG.title + '</h1><p class="text-gray-500 mb-4">請選擇 <span class="text-red-500 font-bold text-xl">' + CONFIG.maxVotes + '</span> 位候選人</p><div class="bg-teal-50 p-3 rounded-xl text-teal-700">⏰ 剩餘時間：' + state.remaining + '</div>' + (ended ? '<div class="mt-3 p-3 bg-red-100 text-red-600 rounded-lg">投票已截止</div>' : '') + '</div><div class="rounded-xl p-4 mb-5 text-center font-bold ' + (state.selected.length === CONFIG.maxVotes ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700') + '">已選擇 ' + state.selected.length + ' / ' + CONFIG.maxVotes + ' 位</div>' + candidatesHTML + '<button id="submitBtn" class="w-full p-5 text-xl font-bold text-white rounded-xl ' + (state.selected.length > 0 && !ended ? 'bg-gradient-to-r from-teal-500 to-teal-600 cursor-pointer shadow-lg' : 'bg-gray-300 cursor-not-allowed') + '" ' + (ended ? 'disabled' : '') + '>確認送出投票</button><p class="text-center text-white/50 text-sm mt-4">⚠️ 匿名投票，每個裝置僅能投票一次</p><div class="text-center mt-6"><button id="adminBtn" class="text-white/30 text-sm hover:text-white/60">管理員登入</button></div></div></div>';
       }
       else if (state.page === 'voted') {
-        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-10 max-w-md w-full text-center"><div class="text-7xl mb-6">✅</div><h1 class="text-green-600 text-2xl font-bold mb-4">投票完成！</h1><p class="text-gray-500 mb-2">感謝您的參與</p><p class="text-gray-400 text-sm">您已在此裝置完成投票</p><div class="mt-8"><button id="adminBtn" class="text-gray-400 text-sm hover:text-gray-600">管理員登入</button></div></div></div>';
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-10 max-w-md w-full text-center"><div class="text-7xl mb-6">✅</div><h1 class="text-green-600 text-2xl font-bold mb-4">投票完成！</h1><p class="text-gray-500 mb-2">感謝您的參與</p><p class="text-gray-400 text-sm mb-6">您已在此裝置完成投票</p><div class="border-t pt-6"><button id="clearBtn" class="text-orange-500 text-sm hover:text-orange-600 hover:underline">需要重新投票？點此清除限制</button></div><div class="mt-6"><button id="adminBtn" class="text-gray-400 text-sm hover:text-gray-600">管理員登入</button></div></div></div>';
       }
       else if (state.page === 'results') {
         var sorted = CONFIG.candidates.map(function(c) {
@@ -354,21 +445,41 @@
           rankingsHTML += '<div class="bg-white rounded-xl p-5 mb-4 flex items-center gap-5 ' + (i === 0 ? 'ring-4 ring-yellow-400' : '') + '"><div class="w-14 h-14 rounded-full flex items-center justify-center text-white font-bold text-2xl shrink-0 ' + bgColor + '">' + (i + 1) + '</div><div class="flex-1"><div class="font-bold text-teal-700 text-xl">' + c.name + (i === 0 ? ' 👑' : '') + '</div><div class="text-gray-500 text-sm">' + c.title + '</div><div class="mt-2 bg-gray-200 rounded-full h-6 overflow-hidden"><div class="h-full rounded-full ' + barColor + '" style="width:' + percent + '%"></div></div></div><div class="text-right"><div class="text-3xl font-bold text-teal-700">' + c.votes + '</div><div class="text-gray-400">票</div></div></div>';
         });
 
-        // 此裝置狀態
-        var deviceStatus = state.hasVoted ? '🔴 已投票' : '🟢 未投票';
+        // 統計重複投票
+        var totalDevices = Object.keys(state.deviceRecords).length;
+        var duplicateDevices = Object.keys(state.deviceRecords).filter(function(id) {
+          return state.deviceRecords[id].count > 1;
+        }).length;
 
-        var adminHTML = '<div class="mt-2 text-sm text-gray-500">此裝置狀態：' + deviceStatus + '</div><div class="mt-4 flex flex-wrap justify-center gap-3"><button id="toggleRecords" class="px-4 py-2 bg-teal-600 text-white rounded-lg text-sm">' + (state.showRecords ? '隱藏紀錄' : '投票紀錄') + '</button><button id="exportBtn" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm">匯出 CSV</button><button id="clearDeviceBtn" class="px-4 py-2 bg-orange-500 text-white rounded-lg text-sm">清除此裝置限制</button><button id="resetBtn" class="px-4 py-2 bg-red-500 text-white rounded-lg text-sm">重置所有投票</button><button id="logoutBtn" class="px-4 py-2 bg-gray-500 text-white rounded-lg text-sm">登出</button></div>';
+        var adminHTML = '<div class="mt-2 text-sm text-gray-500">裝置數：' + totalDevices + ' 個' + (duplicateDevices > 0 ? ' <span class="text-red-500">（' + duplicateDevices + ' 個重複投票）</span>' : '') + '</div><div class="mt-4 flex flex-wrap justify-center gap-2"><button id="toggleRecords" class="px-3 py-2 bg-teal-600 text-white rounded-lg text-sm">' + (state.showRecords ? '隱藏紀錄' : '投票紀錄') + '</button><button id="toggleDevices" class="px-3 py-2 bg-purple-500 text-white rounded-lg text-sm">' + (state.showDevices ? '隱藏裝置' : '裝置統計') + '</button><button id="exportBtn" class="px-3 py-2 bg-blue-500 text-white rounded-lg text-sm">匯出紀錄</button><button id="exportDevicesBtn" class="px-3 py-2 bg-indigo-500 text-white rounded-lg text-sm">匯出裝置</button><button id="resetBtn" class="px-3 py-2 bg-red-500 text-white rounded-lg text-sm">重置投票</button><button id="logoutBtn" class="px-3 py-2 bg-gray-500 text-white rounded-lg text-sm">登出</button></div>';
 
+        // 投票紀錄
         var recordsHTML = '';
         if (state.showRecords) {
           var rows = '';
           state.records.forEach(function(r, i) {
-            rows += '<tr class="' + (i % 2 ? 'bg-gray-50' : '') + '"><td class="p-2 text-center">' + (i + 1) + '</td><td class="p-2">' + new Date(r.timestamp).toLocaleString('zh-TW') + '</td><td class="p-2">' + r.voted.join('、') + '</td></tr>';
+            var isDup = state.deviceRecords[r.deviceId] && state.deviceRecords[r.deviceId].count > 1;
+            rows += '<tr class="' + (isDup ? 'bg-red-50' : (i % 2 ? 'bg-gray-50' : '')) + '"><td class="p-2 text-center">' + (i + 1) + '</td><td class="p-2 text-xs">' + new Date(r.timestamp).toLocaleString('zh-TW') + '</td><td class="p-2 font-mono text-xs">' + r.deviceId + (isDup ? ' ⚠️' : '') + '</td><td class="p-2">' + r.voted.join('、') + '</td></tr>';
           });
-          recordsHTML = '<div class="bg-white rounded-xl p-5 mb-6"><h2 class="font-bold text-teal-700 mb-3">📋 匿名投票紀錄（' + state.records.length + ' 筆）</h2><div class="max-h-64 overflow-y-auto">' + (state.records.length === 0 ? '<p class="text-gray-400 text-center py-4">尚無紀錄</p>' : '<table class="w-full text-sm"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2">編號</th><th class="p-2 text-left">時間</th><th class="p-2 text-left">投給</th></tr></thead><tbody>' + rows + '</tbody></table>') + '</div></div>';
+          recordsHTML = '<div class="bg-white rounded-xl p-5 mb-6"><h2 class="font-bold text-teal-700 mb-3">📋 投票紀錄（' + state.records.length + ' 筆）</h2><p class="text-xs text-gray-400 mb-2">紅底 = 重複投票裝置</p><div class="max-h-64 overflow-y-auto"><table class="w-full text-sm"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2">#</th><th class="p-2 text-left">時間</th><th class="p-2 text-left">裝置</th><th class="p-2 text-left">投給</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
         }
 
-        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-5"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-8 mb-6 text-center"><div class="text-6xl mb-4">⚙️</div><h1 class="text-teal-700 text-2xl font-bold mb-2">管理員面板</h1><p class="text-gray-500 text-lg">總投票：<span class="font-bold text-teal-700">' + state.total + '</span> 人</p>' + adminHTML + '</div>' + recordsHTML + rankingsHTML + '</div></div>';
+        // 裝置統計
+        var devicesHTML = '';
+        if (state.showDevices) {
+          var deviceRows = '';
+          var deviceList = Object.keys(state.deviceRecords).map(function(id) {
+            return { id: id, data: state.deviceRecords[id] };
+          }).sort(function(a, b) { return b.data.count - a.data.count; });
+
+          deviceList.forEach(function(d, i) {
+            var isDup = d.data.count > 1;
+            deviceRows += '<tr class="' + (isDup ? 'bg-red-50' : (i % 2 ? 'bg-gray-50' : '')) + '"><td class="p-2 font-mono">' + d.id + '</td><td class="p-2 text-center ' + (isDup ? 'text-red-600 font-bold' : '') + '">' + d.data.count + (isDup ? ' ⚠️' : '') + '</td><td class="p-2 text-xs">' + new Date(d.data.lastVote).toLocaleString('zh-TW') + '</td></tr>';
+          });
+          devicesHTML = '<div class="bg-white rounded-xl p-5 mb-6"><h2 class="font-bold text-teal-700 mb-3">📱 裝置統計（' + totalDevices + ' 個）</h2><p class="text-xs text-gray-400 mb-2">紅底 = 投票次數超過 1 次</p><div class="max-h-64 overflow-y-auto"><table class="w-full text-sm"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2 text-left">裝置 ID</th><th class="p-2">投票次數</th><th class="p-2 text-left">最後投票</th></tr></thead><tbody>' + deviceRows + '</tbody></table></div></div>';
+        }
+
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-5"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-8 mb-6 text-center"><div class="text-6xl mb-4">⚙️</div><h1 class="text-teal-700 text-2xl font-bold mb-2">管理員面板</h1><p class="text-gray-500 text-lg">總投票：<span class="font-bold text-teal-700">' + state.total + '</span> 票</p>' + adminHTML + '</div>' + recordsHTML + devicesHTML + rankingsHTML + '</div></div>';
       }
 
       bindEvents();
@@ -400,14 +511,35 @@
       var adminCancelBtn = document.getElementById('adminCancelBtn');
       if (adminCancelBtn) adminCancelBtn.onclick = function() { state.showAdminLogin = false; state.adminInput = ''; render(); };
 
+      // 使用者清除
+      var clearBtn = document.getElementById('clearBtn');
+      if (clearBtn) clearBtn.onclick = function() { state.showClearConfirm = true; render(); };
+
+      var clearInput = document.getElementById('clearInput');
+      if (clearInput) {
+        clearInput.value = state.clearInput;
+        clearInput.oninput = function(e) { state.clearInput = e.target.value; };
+        clearInput.onkeypress = function(e) { if (e.key === 'Enter') userClearDevice(); };
+        clearInput.focus();
+      }
+
+      var clearConfirmBtn = document.getElementById('clearConfirmBtn');
+      if (clearConfirmBtn) clearConfirmBtn.onclick = userClearDevice;
+
+      var clearCancelBtn = document.getElementById('clearCancelBtn');
+      if (clearCancelBtn) clearCancelBtn.onclick = function() { state.showClearConfirm = false; state.clearInput = ''; render(); };
+
       var toggleRecords = document.getElementById('toggleRecords');
-      if (toggleRecords) toggleRecords.onclick = function() { state.showRecords = !state.showRecords; render(); };
+      if (toggleRecords) toggleRecords.onclick = function() { state.showRecords = !state.showRecords; state.showDevices = false; render(); };
+
+      var toggleDevices = document.getElementById('toggleDevices');
+      if (toggleDevices) toggleDevices.onclick = function() { state.showDevices = !state.showDevices; state.showRecords = false; render(); };
 
       var exportBtn = document.getElementById('exportBtn');
       if (exportBtn) exportBtn.onclick = exportCSV;
 
-      var clearDeviceBtn = document.getElementById('clearDeviceBtn');
-      if (clearDeviceBtn) clearDeviceBtn.onclick = clearThisDevice;
+      var exportDevicesBtn = document.getElementById('exportDevicesBtn');
+      if (exportDevicesBtn) exportDevicesBtn.onclick = exportDevices;
 
       var resetBtn = document.getElementById('resetBtn');
       if (resetBtn) resetBtn.onclick = resetVotes;
@@ -416,6 +548,7 @@
       if (logoutBtn) logoutBtn.onclick = function() { 
         state.isAdmin = false; 
         state.showRecords = false;
+        state.showDevices = false;
         state.hasVoted = checkDeviceVoted();
         state.page = state.hasVoted ? 'voted' : 'voting'; 
         render(); 
