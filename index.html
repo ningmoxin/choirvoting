@@ -42,8 +42,10 @@
       votingEnd: new Date('2026-01-15T18:00:00'),
       adminCode: 'admin2025',
       title: '2026年詩班正副總幹事選舉',
+      round: 1,
       storageKeyVoted: 'choir_voting_2025_voted',
       storageKeyDeviceId: 'choir_voting_2025_device_id',
+      storageKeyRound: 'choir_voting_2025_round',
       
       defaultCandidates: []
     };
@@ -72,6 +74,7 @@
       showRecords: false,
       showDevices: false,
       showCandidateManager: false,
+      showSettings: false,
       loading: true,
       error: null,
       remaining: '',
@@ -84,7 +87,10 @@
       editingCandidate: null,
       editName: '',
       editTitle: '',
-      editSlogan: ''
+      editSlogan: '',
+      settingsMaxVotes: 2,
+      settingsTitle: '',
+      showRoundConfirm: false
     };
 
     function generateDeviceId() {
@@ -109,9 +115,18 @@
       }
     }
 
+    function getVotedRound() {
+      try {
+        return parseInt(localStorage.getItem(CONFIG.storageKeyRound)) || 0;
+      } catch (e) {
+        return 0;
+      }
+    }
+
     function checkDeviceVoted() {
       try {
-        return localStorage.getItem(CONFIG.storageKeyVoted) === 'true';
+        var votedRound = getVotedRound();
+        return votedRound >= CONFIG.round;
       } catch (e) {
         return false;
       }
@@ -119,13 +134,13 @@
 
     function markDeviceVoted() {
       try {
-        localStorage.setItem(CONFIG.storageKeyVoted, 'true');
+        localStorage.setItem(CONFIG.storageKeyRound, CONFIG.round.toString());
       } catch (e) {}
     }
 
     function clearDeviceVoted() {
       try {
-        localStorage.removeItem(CONFIG.storageKeyVoted);
+        localStorage.removeItem(CONFIG.storageKeyRound);
         return true;
       } catch (e) {
         return false;
@@ -151,6 +166,10 @@
         var data = snap.val();
         if (data) {
           state.candidates = Object.values(data).sort(function(a, b) { return a.id - b.id; });
+          // 確保每個候選人都有 active 屬性
+          state.candidates.forEach(function(c) {
+            if (c.active === undefined) c.active = true;
+          });
         } else {
           initDefaultCandidates();
         }
@@ -166,7 +185,13 @@
           if (data.maxVotes) CONFIG.maxVotes = data.maxVotes;
           if (data.votingEnd) CONFIG.votingEnd = new Date(data.votingEnd);
           if (data.title) CONFIG.title = data.title;
+          if (data.round) CONFIG.round = data.round;
         }
+        state.settingsMaxVotes = CONFIG.maxVotes;
+        state.settingsTitle = CONFIG.title;
+        // 檢查是否已在此輪投過票
+        state.hasVoted = checkDeviceVoted();
+        if (state.hasVoted && state.page === 'voting') state.page = 'voted';
         render();
       });
 
@@ -181,14 +206,14 @@
                 votedIds: entry[1].votedIds || [],
                 timestamp: entry[1].timestamp, 
                 deviceId: entry[1].deviceId || '未知',
-                isValid: entry[1].isValid !== false  // 預設為 true
+                isValid: entry[1].isValid !== false,
+                round: entry[1].round || 1
               }; 
             })
             .sort(function(a, b) { return b.timestamp - a.timestamp; });
         } else {
           state.records = [];
         }
-        // 重新計算有效票數
         recalculateResults();
         render();
       });
@@ -204,18 +229,16 @@
       render();
     }
 
-    // 重新計算有效票數（只計算 isValid 的票）
     function recalculateResults() {
-      // 重置結果
       state.results = {};
       state.candidates.forEach(function(c) {
         state.results[c.id] = 0;
       });
       
-      // 只計算有效票
       var validCount = 0;
       state.records.forEach(function(r) {
-        if (r.isValid) {
+        // 只計算當前輪次的有效票
+        if (r.isValid && r.round === CONFIG.round) {
           validCount++;
           if (r.votedIds && r.votedIds.length > 0) {
             r.votedIds.forEach(function(id) {
@@ -263,7 +286,6 @@
     }
 
     function submitVote() {
-      // 必須選滿才能送出
       if (state.selected.length !== CONFIG.maxVotes) {
         alert('請選擇 ' + CONFIG.maxVotes + ' 位候選人');
         return;
@@ -279,16 +301,15 @@
       var updates = {};
       var isRevote = state.deviceRecords[state.deviceId] && state.deviceRecords[state.deviceId].count > 0;
 
-      // 如果是重複投票，將該裝置的舊紀錄標記為無效
+      // 如果是重複投票（同一輪），將該裝置的舊紀錄標記為無效
       if (isRevote) {
         state.records.forEach(function(r) {
-          if (r.deviceId === state.deviceId && r.isValid) {
+          if (r.deviceId === state.deviceId && r.isValid && r.round === CONFIG.round) {
             updates['votes/records/' + r.id + '/isValid'] = false;
           }
         });
       }
 
-      // 新增投票紀錄
       var recordKey = db.ref('votes/records').push().key;
       updates['votes/records/' + recordKey] = {
         voted: state.selected.map(function(id) {
@@ -298,10 +319,10 @@
         votedIds: state.selected,
         timestamp: Date.now(),
         deviceId: state.deviceId,
-        isValid: true  // 最新的為有效
+        isValid: true,
+        round: CONFIG.round
       };
 
-      // 更新裝置紀錄
       var deviceData = state.deviceRecords[state.deviceId] || { count: 0, history: [] };
       deviceData.count = (deviceData.count || 0) + 1;
       deviceData.lastVote = Date.now();
@@ -311,7 +332,8 @@
         voted: state.selected.map(function(id) {
           var c = state.candidates.find(function(c) { return c.id === id; });
           return c ? c.name : id;
-        })
+        }),
+        round: CONFIG.round
       });
       updates['votes/devices/' + state.deviceId] = deviceData;
 
@@ -367,7 +389,108 @@
       });
     }
 
-    // 候選人管理
+    // ========== 設定功能 ==========
+    function saveSettings() {
+      var newMax = parseInt(state.settingsMaxVotes);
+      var newTitle = state.settingsTitle.trim();
+      if (isNaN(newMax) || newMax < 1 || newMax > 10) {
+        alert('選取人數必須在 1-10 之間');
+        return;
+      }
+      if (!newTitle) {
+        alert('標題不能為空');
+        return;
+      }
+      var updates = {
+        'config/settings/maxVotes': newMax,
+        'config/settings/title': newTitle
+      };
+      db.ref().update(updates).then(function() {
+        CONFIG.maxVotes = newMax;
+        CONFIG.title = newTitle;
+        // 清除超出數量的已選候選人
+        while (state.selected.length > newMax) {
+          state.selected.pop();
+        }
+        alert('設定已儲存！');
+        render();
+      });
+    }
+
+    // ========== 輪次管理功能 ==========
+    function toggleCandidateActive(id) {
+      var c = state.candidates.find(function(c) { return c.id === id; });
+      if (c) {
+        var newActive = !c.active;
+        db.ref('config/candidates/' + id + '/active').set(newActive);
+      }
+    }
+
+    function startNewRound() {
+      var activeCandidates = state.candidates.filter(function(c) { return c.active; });
+      if (activeCandidates.length < CONFIG.maxVotes) {
+        alert('啟用的候選人數量（' + activeCandidates.length + '）少於需選人數（' + CONFIG.maxVotes + '）！\n請先調整候選人或選取人數。');
+        return;
+      }
+      
+      state.showRoundConfirm = true;
+      render();
+    }
+
+    function confirmNewRound() {
+      var newRound = CONFIG.round + 1;
+      
+      db.ref('config/settings/round').set(newRound).then(function() {
+        CONFIG.round = newRound;
+        state.showRoundConfirm = false;
+        // 不清除舊紀錄，只是標記新輪次
+        // 所有用戶在新輪次都可以重新投票（因為 round 改變了）
+        recalculateResults();
+        alert('已開始第 ' + newRound + ' 輪投票！\n\n所有用戶可重新投票。\n只有「啟用」的候選人會顯示給投票者。');
+        render();
+      });
+    }
+
+    function resetToFirstRound() {
+      if (!confirm('⚠️ 確定要重置為第一輪投票？\n\n這將會：\n• 輪次重置為 1\n• 啟用所有候選人\n• 清除所有投票紀錄')) return;
+      if (!confirm('再次確認：所有投票數據將被清除！')) return;
+
+      var updates = {};
+      
+      // 啟用所有候選人
+      state.candidates.forEach(function(c) {
+        updates['config/candidates/' + c.id + '/active'] = true;
+      });
+      
+      // 重置輪次為 1
+      updates['config/settings/round'] = 1;
+
+      // 清除所有投票數據
+      db.ref('votes').remove().then(function() {
+        return db.ref().update(updates);
+      }).then(function() {
+        CONFIG.round = 1;
+        state.results = {};
+        state.candidates.forEach(function(c) { state.results[c.id] = 0; });
+        state.total = 0;
+        state.records = [];
+        state.deviceRecords = {};
+        alert('已重置為第一輪投票！\n\n所有候選人已啟用，投票數據已清除。');
+        render();
+      });
+    }
+
+    function setAllCandidatesActive(active) {
+      var updates = {};
+      state.candidates.forEach(function(c) {
+        updates['config/candidates/' + c.id + '/active'] = active;
+      });
+      db.ref().update(updates).then(function() {
+        alert(active ? '已全部啟用' : '已全部停用');
+      });
+    }
+
+    // ========== 候選人管理 ==========
     function addCandidate() {
       var newId = state.candidates.length > 0 ? Math.max.apply(null, state.candidates.map(function(c) { return c.id; })) + 1 : 1;
       state.editingCandidate = { id: newId, isNew: true };
@@ -397,7 +520,8 @@
         id: state.editingCandidate.id,
         name: state.editName.trim(),
         title: state.editTitle.trim(),
-        slogan: state.editSlogan.trim()
+        slogan: state.editSlogan.trim(),
+        active: true
       };
       db.ref('config/candidates/' + candidate.id).set(candidate).then(function() {
         state.editingCandidate = null;
@@ -421,10 +545,10 @@
     }
 
     function exportCSV() {
-      var csv = '編號,時間,裝置ID,狀態,投給\n';
+      var csv = '編號,時間,裝置ID,輪次,狀態,投給\n';
       state.records.forEach(function(r, i) {
         var status = r.isValid ? '有效' : '重複(已作廢)';
-        csv += (i + 1) + ',' + new Date(r.timestamp).toLocaleString('zh-TW') + ',' + r.deviceId + ',' + status + ',"' + r.voted.join('、') + '"\n';
+        csv += (i + 1) + ',' + new Date(r.timestamp).toLocaleString('zh-TW') + ',' + r.deviceId + ',' + r.round + ',' + status + ',"' + r.voted.join('、') + '"\n';
       });
       var blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
       var a = document.createElement('a');
@@ -474,6 +598,15 @@
         return;
       }
 
+      // 新輪次確認
+      if (state.showRoundConfirm) {
+        var activeCandidates = state.candidates.filter(function(c) { return c.active; });
+        var activeNames = activeCandidates.map(function(c) { return c.name; }).join('、');
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-8 max-w-md w-full text-center shadow-2xl"><div class="text-6xl mb-4">🔄</div><h1 class="text-purple-600 text-2xl font-bold mb-3">開始第 ' + (CONFIG.round + 1) + ' 輪投票</h1><div class="bg-purple-50 p-4 rounded-xl mb-4 text-left"><p class="text-purple-700 font-bold mb-2">進入下一輪的候選人（' + activeCandidates.length + ' 人）：</p><p class="text-purple-600 text-sm">' + activeNames + '</p></div><p class="text-gray-500 text-sm mb-4">⚠️ 所有用戶將可重新投票</p><div class="flex gap-3"><button id="roundCancelBtn" class="flex-1 p-4 bg-gray-200 rounded-xl font-bold">取消</button><button id="roundConfirmBtn" class="flex-1 p-4 bg-purple-600 text-white rounded-xl font-bold">確認開始</button></div></div></div>';
+        bindEvents();
+        return;
+      }
+
       // 候選人編輯
       if (state.editingCandidate) {
         app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-8 max-w-md w-full shadow-2xl"><h1 class="text-teal-700 text-xl font-bold mb-6 text-center">' + (state.editingCandidate.isNew ? '➕ 新增候選人' : '✏️ 編輯候選人') + '</h1><div class="space-y-4"><div><label class="block text-gray-600 text-sm mb-1">姓名 *</label><input type="text" id="editName" value="' + state.editName + '" class="w-full p-3 border-2 rounded-xl focus:border-teal-500 focus:outline-none" /></div><div><label class="block text-gray-600 text-sm mb-1">職稱</label><input type="text" id="editTitle" value="' + state.editTitle + '" class="w-full p-3 border-2 rounded-xl focus:border-teal-500 focus:outline-none" /></div><div><label class="block text-gray-600 text-sm mb-1">口號</label><input type="text" id="editSlogan" value="' + state.editSlogan + '" class="w-full p-3 border-2 rounded-xl focus:border-teal-500 focus:outline-none" /></div></div><div class="flex gap-3 mt-6"><button id="cancelEditBtn" class="flex-1 p-4 bg-gray-200 rounded-xl font-bold">取消</button><button id="saveEditBtn" class="flex-1 p-4 bg-teal-700 text-white rounded-xl font-bold">儲存</button></div></div></div>';
@@ -485,49 +618,95 @@
       if (state.page === 'voting') {
         if (state.hasVoted) { state.page = 'voted'; render(); return; }
 
+        // 只顯示啟用的候選人
+        var activeCandidates = state.candidates.filter(function(c) { return c.active !== false; });
+        
         var candidatesHTML = '';
-        state.candidates.forEach(function(c) {
+        activeCandidates.forEach(function(c) {
           var isSelected = state.selected.indexOf(c.id) > -1;
           candidatesHTML += '<div class="candidate-card bg-white rounded-xl p-4 mb-3 flex items-center gap-4 cursor-pointer ' + (isSelected ? 'ring-4 ring-teal-400 shadow-lg' : 'hover:shadow-md') + '" data-id="' + c.id + '"><div class="w-12 h-12 rounded-full flex items-center justify-center text-white text-xl font-bold shrink-0 ' + (isSelected ? 'bg-teal-500' : 'bg-gray-300') + '">' + (isSelected ? '✓' : c.id) + '</div><div class="flex-1 min-w-0"><div class="font-bold text-teal-700 text-lg">' + c.name + '</div>' + (c.title ? '<div class="text-gray-500 text-sm">' + c.title + '</div>' : '') + (c.slogan ? '<div class="text-gray-400 text-xs italic truncate">「' + c.slogan + '」</div>' : '') + '</div></div>';
         });
 
-        // 必須選滿才能送出
         var canSubmit = state.selected.length === CONFIG.maxVotes && !ended;
+        var roundBadge = CONFIG.round > 1 ? '<div class="inline-block bg-purple-100 text-purple-700 px-3 py-1 rounded-full text-sm mb-2">第 ' + CONFIG.round + ' 輪投票</div>' : '';
 
-        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-4"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-5 mb-4 text-center"><h1 class="text-teal-700 text-xl font-bold mb-2">🗳️ ' + CONFIG.title + '</h1><p class="text-gray-500 mb-3">請選擇 <span class="text-red-500 font-bold text-xl">' + CONFIG.maxVotes + '</span> 位候選人</p><div class="bg-teal-50 p-2 rounded-xl text-teal-700 text-sm">⏰ ' + state.remaining + '</div>' + (ended ? '<div class="mt-2 p-2 bg-red-100 text-red-600 rounded-lg text-sm">投票已截止</div>' : '') + '</div><div class="rounded-xl p-3 mb-4 text-center font-bold ' + (state.selected.length === CONFIG.maxVotes ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700') + '">已選 ' + state.selected.length + ' / ' + CONFIG.maxVotes + (state.selected.length === CONFIG.maxVotes ? ' ✓' : '') + '</div><div class="mb-4">' + candidatesHTML + '</div><button id="submitBtn" class="w-full p-4 text-lg font-bold text-white rounded-xl ' + (canSubmit ? 'bg-gradient-to-r from-teal-500 to-teal-600 shadow-lg' : 'bg-gray-300 cursor-not-allowed') + '" ' + (canSubmit ? '' : 'disabled') + '>確認送出</button>' + (state.selected.length !== CONFIG.maxVotes && state.selected.length > 0 ? '<p class="text-center text-orange-300 text-sm mt-2">請再選 ' + (CONFIG.maxVotes - state.selected.length) + ' 位</p>' : '') + '<p class="text-center text-white/50 text-xs mt-3">每個裝置僅能投票一次</p><div class="text-center mt-4"><button id="adminBtn" class="text-white/30 text-xs">管理員</button></div></div></div>';
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-4"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-5 mb-4 text-center">' + roundBadge + '<h1 class="text-teal-700 text-xl font-bold mb-2">🗳️ ' + CONFIG.title + '</h1><p class="text-gray-500 mb-3">請選擇 <span class="text-red-500 font-bold text-xl">' + CONFIG.maxVotes + '</span> 位候選人</p><div class="bg-teal-50 p-2 rounded-xl text-teal-700 text-sm">⏰ ' + state.remaining + '</div>' + (ended ? '<div class="mt-2 p-2 bg-red-100 text-red-600 rounded-lg text-sm">投票已截止</div>' : '') + '</div><div class="rounded-xl p-3 mb-4 text-center font-bold ' + (state.selected.length === CONFIG.maxVotes ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700') + '">已選 ' + state.selected.length + ' / ' + CONFIG.maxVotes + (state.selected.length === CONFIG.maxVotes ? ' ✓' : '') + '</div><div class="mb-4">' + candidatesHTML + '</div><button id="submitBtn" class="w-full p-4 text-lg font-bold text-white rounded-xl ' + (canSubmit ? 'bg-gradient-to-r from-teal-500 to-teal-600 shadow-lg' : 'bg-gray-300 cursor-not-allowed') + '" ' + (canSubmit ? '' : 'disabled') + '>確認送出</button>' + (state.selected.length !== CONFIG.maxVotes && state.selected.length > 0 ? '<p class="text-center text-orange-300 text-sm mt-2">請再選 ' + (CONFIG.maxVotes - state.selected.length) + ' 位</p>' : '') + '<p class="text-center text-white/50 text-xs mt-3">每個裝置僅能投票一次</p><div class="text-center mt-4"><button id="adminBtn" class="text-white/30 text-xs">管理員</button></div></div></div>';
       }
       else if (state.page === 'voted') {
-        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-10 max-w-md w-full text-center"><div class="text-7xl mb-6">✅</div><h1 class="text-green-600 text-2xl font-bold mb-4">投票完成！</h1><p class="text-gray-500 mb-6">感謝您的參與</p><button id="clearBtn" class="text-orange-500 text-sm hover:underline">重新投票？</button><div class="mt-6"><button id="adminBtn" class="text-gray-400 text-xs">管理員</button></div></div></div>';
+        var roundBadge = CONFIG.round > 1 ? '<div class="inline-block bg-purple-100 text-purple-700 px-3 py-1 rounded-full text-sm mb-4">第 ' + CONFIG.round + ' 輪</div>' : '';
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center p-5"><div class="bg-white rounded-2xl p-10 max-w-md w-full text-center">' + roundBadge + '<div class="text-7xl mb-6">✅</div><h1 class="text-green-600 text-2xl font-bold mb-4">投票完成！</h1><p class="text-gray-500 mb-6">感謝您的參與</p><button id="clearBtn" class="text-orange-500 text-sm hover:underline">重新投票？</button><div class="mt-6"><button id="adminBtn" class="text-gray-400 text-xs">管理員</button></div></div></div>';
       }
       else if (state.page === 'results') {
+        // 只計算啟用候選人的票數
         var sorted = state.candidates.map(function(c) {
-          return { id: c.id, name: c.name, title: c.title, votes: state.results[c.id] || 0 };
+          return { id: c.id, name: c.name, title: c.title, votes: state.results[c.id] || 0, active: c.active !== false };
         }).sort(function(a, b) { return b.votes - a.votes; });
         
         var maxV = Math.max.apply(null, sorted.map(function(s) { return s.votes; })) || 1;
         var totalDevices = Object.keys(state.deviceRecords).length;
         var dupDevices = Object.keys(state.deviceRecords).filter(function(id) { return state.deviceRecords[id].count > 1; }).length;
-        var validVotes = state.records.filter(function(r) { return r.isValid; }).length;
-        var invalidVotes = state.records.filter(function(r) { return !r.isValid; }).length;
+        var currentRoundRecords = state.records.filter(function(r) { return r.round === CONFIG.round; });
+        var validVotes = currentRoundRecords.filter(function(r) { return r.isValid; }).length;
+        var invalidVotes = currentRoundRecords.filter(function(r) { return !r.isValid; }).length;
+        var activeCandidates = state.candidates.filter(function(c) { return c.active !== false; });
 
         var rankHTML = '';
         sorted.forEach(function(c, i) {
           var pct = (c.votes / maxV) * 100;
           var bg = i === 0 ? 'bg-gradient-to-br from-yellow-400 to-yellow-500' : i === 1 ? 'bg-gray-400' : i === 2 ? 'bg-amber-600' : 'bg-gray-300';
-          rankHTML += '<div class="bg-white rounded-xl p-4 mb-3 flex items-center gap-4 ' + (i === 0 ? 'ring-4 ring-yellow-400' : '') + '"><div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold shrink-0 ' + bg + '">' + (i + 1) + '</div><div class="flex-1 min-w-0"><div class="font-bold text-teal-700">' + c.name + (i === 0 ? ' 👑' : '') + '</div><div class="bg-gray-200 rounded-full h-4 mt-1"><div class="h-full rounded-full ' + (i === 0 ? 'bg-yellow-400' : 'bg-teal-400') + '" style="width:' + pct + '%"></div></div></div><div class="text-right"><div class="text-2xl font-bold text-teal-700">' + c.votes + '</div></div></div>';
+          var opacity = c.active ? '' : 'opacity-50';
+          var badge = c.active ? '' : '<span class="ml-2 text-xs bg-gray-200 text-gray-500 px-2 py-0.5 rounded">已停用</span>';
+          rankHTML += '<div class="bg-white rounded-xl p-4 mb-3 flex items-center gap-4 ' + (i === 0 && c.active ? 'ring-4 ring-yellow-400' : '') + ' ' + opacity + '"><div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold shrink-0 ' + bg + '">' + (i + 1) + '</div><div class="flex-1 min-w-0"><div class="font-bold text-teal-700">' + c.name + (i === 0 && c.active ? ' 👑' : '') + badge + '</div><div class="bg-gray-200 rounded-full h-4 mt-1"><div class="h-full rounded-full ' + (i === 0 ? 'bg-yellow-400' : 'bg-teal-400') + '" style="width:' + pct + '%"></div></div></div><div class="text-right"><div class="text-2xl font-bold text-teal-700">' + c.votes + '</div></div></div>';
         });
 
-        var adminBtns = '<div class="flex flex-wrap justify-center gap-2 mt-4"><button id="toggleRecords" class="px-3 py-1.5 bg-teal-600 text-white rounded text-sm">' + (state.showRecords ? '隱藏紀錄' : '紀錄') + '</button><button id="toggleDevices" class="px-3 py-1.5 bg-purple-500 text-white rounded text-sm">' + (state.showDevices ? '隱藏裝置' : '裝置') + '</button><button id="toggleCandidates" class="px-3 py-1.5 bg-green-500 text-white rounded text-sm">' + (state.showCandidateManager ? '隱藏管理' : '候選人') + '</button><button id="exportBtn" class="px-3 py-1.5 bg-blue-500 text-white rounded text-sm">匯出</button><button id="resetBtn" class="px-3 py-1.5 bg-red-500 text-white rounded text-sm">重置</button><button id="logoutBtn" class="px-3 py-1.5 bg-gray-500 text-white rounded text-sm">登出</button></div>';
+        var adminBtns = '<div class="flex flex-wrap justify-center gap-2 mt-4">' +
+          '<button id="toggleSettings" class="px-3 py-1.5 ' + (state.showSettings ? 'bg-yellow-600' : 'bg-yellow-500') + ' text-white rounded text-sm">' + (state.showSettings ? '隱藏設定' : '⚙️ 設定') + '</button>' +
+          '<button id="toggleRecords" class="px-3 py-1.5 bg-teal-600 text-white rounded text-sm">' + (state.showRecords ? '隱藏紀錄' : '紀錄') + '</button>' +
+          '<button id="toggleDevices" class="px-3 py-1.5 bg-purple-500 text-white rounded text-sm">' + (state.showDevices ? '隱藏裝置' : '裝置') + '</button>' +
+          '<button id="toggleCandidates" class="px-3 py-1.5 bg-green-500 text-white rounded text-sm">' + (state.showCandidateManager ? '隱藏管理' : '候選人') + '</button>' +
+          '<button id="exportBtn" class="px-3 py-1.5 bg-blue-500 text-white rounded text-sm">匯出</button>' +
+          '<button id="resetBtn" class="px-3 py-1.5 bg-red-500 text-white rounded text-sm">重置</button>' +
+          '<button id="logoutBtn" class="px-3 py-1.5 bg-gray-500 text-white rounded text-sm">登出</button>' +
+          '</div>';
+
+        // 設定區塊
+        var settingsHTML = '';
+        if (state.showSettings) {
+          settingsHTML = '<div class="bg-white rounded-xl p-4 mb-4">' +
+            '<h2 class="font-bold text-yellow-600 mb-4">⚙️ 投票設定</h2>' +
+            '<div class="space-y-4">' +
+            '<div>' +
+            '<label class="block text-gray-600 text-sm mb-1">投票標題：</label>' +
+            '<input type="text" id="settingsTitle" value="' + state.settingsTitle + '" class="w-full p-2 border-2 rounded-lg" placeholder="例：2026年詩班正副總幹事選舉" />' +
+            '</div>' +
+            '<div class="flex items-center gap-4">' +
+            '<label class="text-gray-600 whitespace-nowrap">選取人數：</label>' +
+            '<input type="number" id="settingsMaxVotes" value="' + state.settingsMaxVotes + '" min="1" max="10" class="w-20 p-2 border-2 rounded-lg text-center" />' +
+            '<button id="saveSettingsBtn" class="px-4 py-2 bg-yellow-500 text-white rounded-lg text-sm">儲存</button>' +
+            '</div>' +
+            '<div class="border-t pt-4 mt-4">' +
+            '<h3 class="font-bold text-purple-600 mb-2">🔄 輪次管理</h3>' +
+            '<p class="text-gray-500 text-sm mb-3">目前為第 <span class="font-bold text-purple-600">' + CONFIG.round + '</span> 輪投票</p>' +
+            '<p class="text-gray-500 text-sm mb-3">已啟用候選人：<span class="font-bold">' + activeCandidates.length + '</span> 人</p>' +
+            '<div class="flex gap-2 flex-wrap">' +
+            '<button id="newRoundBtn" class="px-4 py-2 bg-purple-600 text-white rounded-lg text-sm">🔄 開始下一輪投票</button>' +
+            (CONFIG.round > 1 ? '<button id="resetRoundBtn" class="px-4 py-2 bg-red-500 text-white rounded-lg text-sm">↩️ 重置為第一輪</button>' : '') +
+            '</div>' +
+            '<p class="text-gray-400 text-xs mt-2">* 請先在候選人管理中設定哪些人進入下一輪</p>' +
+            '</div>' +
+            '</div>' +
+            '</div>';
+        }
 
         var recordsHTML = '';
         if (state.showRecords) {
           var rows = '';
-          state.records.forEach(function(r, i) {
+          currentRoundRecords.forEach(function(r, i) {
             var statusClass = r.isValid ? '' : 'bg-gray-100 text-gray-400 line-through';
             var statusText = r.isValid ? '<span class="text-green-600">有效</span>' : '<span class="text-red-400">重複</span>';
             rows += '<tr class="' + statusClass + '"><td class="p-2">' + (i + 1) + '</td><td class="p-2 text-xs">' + new Date(r.timestamp).toLocaleString('zh-TW') + '</td><td class="p-2 font-mono text-xs">' + r.deviceId + '</td><td class="p-2 text-xs">' + statusText + '</td><td class="p-2 text-sm">' + r.voted.join('、') + '</td></tr>';
           });
-          recordsHTML = '<div class="bg-white rounded-xl p-4 mb-4"><h2 class="font-bold text-teal-700 mb-2">📋 投票紀錄 (有效:' + validVotes + ' / 作廢:' + invalidVotes + ')</h2><div class="max-h-64 overflow-y-auto text-sm"><table class="w-full"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2">#</th><th class="p-2">時間</th><th class="p-2">裝置</th><th class="p-2">狀態</th><th class="p-2">投給</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+          recordsHTML = '<div class="bg-white rounded-xl p-4 mb-4"><h2 class="font-bold text-teal-700 mb-2">📋 第 ' + CONFIG.round + ' 輪投票紀錄 (有效:' + validVotes + ' / 作廢:' + invalidVotes + ')</h2><div class="max-h-64 overflow-y-auto text-sm"><table class="w-full"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2">#</th><th class="p-2">時間</th><th class="p-2">裝置</th><th class="p-2">狀態</th><th class="p-2">投給</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
         }
 
         var devicesHTML = '';
@@ -545,12 +724,25 @@
         if (state.showCandidateManager) {
           var cRows = '';
           state.candidates.forEach(function(c) {
-            cRows += '<tr><td class="p-2">' + c.id + '</td><td class="p-2 font-bold">' + c.name + '</td><td class="p-2 text-sm text-gray-500">' + (c.title || '-') + '</td><td class="p-2"><button class="editCandidateBtn px-2 py-1 bg-blue-500 text-white rounded text-xs" data-id="' + c.id + '">編輯</button> <button class="deleteCandidateBtn px-2 py-1 bg-red-500 text-white rounded text-xs" data-id="' + c.id + '">刪除</button></td></tr>';
+            var activeClass = c.active !== false ? 'bg-green-100' : 'bg-gray-100 opacity-60';
+            var activeBtn = c.active !== false 
+              ? '<button class="toggleActiveBtn px-2 py-1 bg-orange-400 text-white rounded text-xs" data-id="' + c.id + '">停用</button>'
+              : '<button class="toggleActiveBtn px-2 py-1 bg-green-500 text-white rounded text-xs" data-id="' + c.id + '">啟用</button>';
+            cRows += '<tr class="' + activeClass + '"><td class="p-2">' + c.id + '</td><td class="p-2 font-bold">' + c.name + '</td><td class="p-2 text-sm text-gray-500">' + (c.title || '-') + '</td><td class="p-2 text-center">' + (c.active !== false ? '✅' : '⬜') + '</td><td class="p-2">' + activeBtn + ' <button class="editCandidateBtn px-2 py-1 bg-blue-500 text-white rounded text-xs" data-id="' + c.id + '">編輯</button> <button class="deleteCandidateBtn px-2 py-1 bg-red-500 text-white rounded text-xs" data-id="' + c.id + '">刪除</button></td></tr>';
           });
-          candidatesManagerHTML = '<div class="bg-white rounded-xl p-4 mb-4"><h2 class="font-bold text-teal-700 mb-2">👥 候選人管理 (' + state.candidates.length + ')</h2><div class="max-h-48 overflow-y-auto text-sm"><table class="w-full"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2">ID</th><th class="p-2">姓名</th><th class="p-2">職稱</th><th class="p-2">操作</th></tr></thead><tbody>' + cRows + '</tbody></table></div><button id="addCandidateBtn" class="mt-3 px-4 py-2 bg-green-500 text-white rounded text-sm">➕ 新增候選人</button></div>';
+          candidatesManagerHTML = '<div class="bg-white rounded-xl p-4 mb-4">' +
+            '<h2 class="font-bold text-teal-700 mb-2">👥 候選人管理 (全部:' + state.candidates.length + ' / 啟用:' + activeCandidates.length + ')</h2>' +
+            '<div class="flex gap-2 mb-3">' +
+            '<button id="setAllActiveBtn" class="px-3 py-1 bg-green-500 text-white rounded text-xs">全部啟用</button>' +
+            '<button id="setAllInactiveBtn" class="px-3 py-1 bg-gray-400 text-white rounded text-xs">全部停用</button>' +
+            '</div>' +
+            '<p class="text-gray-400 text-xs mb-2">💡 停用的候選人不會顯示在投票頁面，可用於下一輪篩選</p>' +
+            '<div class="max-h-64 overflow-y-auto text-sm"><table class="w-full"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2">ID</th><th class="p-2">姓名</th><th class="p-2">職稱</th><th class="p-2">狀態</th><th class="p-2">操作</th></tr></thead><tbody>' + cRows + '</tbody></table></div>' +
+            '<button id="addCandidateBtn" class="mt-3 px-4 py-2 bg-green-500 text-white rounded text-sm">➕ 新增候選人</button>' +
+            '</div>';
         }
 
-        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-4"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-6 mb-4 text-center"><div class="text-5xl mb-3">⚙️</div><h1 class="text-teal-700 text-xl font-bold">管理員面板</h1><p class="text-gray-500">有效票數：<span class="font-bold text-teal-700">' + state.total + '</span> 票</p>' + adminBtns + '</div>' + recordsHTML + devicesHTML + candidatesManagerHTML + rankHTML + '</div></div>';
+        app.innerHTML = '<div class="min-h-screen bg-gradient-to-br from-teal-700 to-teal-900 p-4"><div class="max-w-2xl mx-auto"><div class="bg-white rounded-2xl p-6 mb-4 text-center"><div class="text-5xl mb-3">⚙️</div><h1 class="text-teal-700 text-xl font-bold">管理員面板</h1><p class="text-purple-600 text-sm mb-1">第 ' + CONFIG.round + ' 輪投票</p><p class="text-gray-500">有效票數：<span class="font-bold text-teal-700">' + state.total + '</span> 票</p>' + adminBtns + '</div>' + settingsHTML + recordsHTML + devicesHTML + candidatesManagerHTML + rankHTML + '</div></div>';
       }
 
       bindEvents();
@@ -596,14 +788,30 @@
       var clearCancelBtn = document.getElementById('clearCancelBtn');
       if (clearCancelBtn) clearCancelBtn.onclick = function() { state.showClearConfirm = false; state.clearInput = ''; render(); };
 
+      // 新輪次確認
+      var roundConfirmBtn = document.getElementById('roundConfirmBtn');
+      if (roundConfirmBtn) roundConfirmBtn.onclick = confirmNewRound;
+
+      var roundCancelBtn = document.getElementById('roundCancelBtn');
+      if (roundCancelBtn) roundCancelBtn.onclick = function() { state.showRoundConfirm = false; render(); };
+
+      var toggleSettings = document.getElementById('toggleSettings');
+      if (toggleSettings) toggleSettings.onclick = function() { 
+        state.showSettings = !state.showSettings; 
+        state.showRecords = false; 
+        state.showDevices = false; 
+        state.showCandidateManager = false; 
+        render(); 
+      };
+
       var toggleRecords = document.getElementById('toggleRecords');
-      if (toggleRecords) toggleRecords.onclick = function() { state.showRecords = !state.showRecords; state.showDevices = false; state.showCandidateManager = false; render(); };
+      if (toggleRecords) toggleRecords.onclick = function() { state.showRecords = !state.showRecords; state.showDevices = false; state.showCandidateManager = false; state.showSettings = false; render(); };
 
       var toggleDevices = document.getElementById('toggleDevices');
-      if (toggleDevices) toggleDevices.onclick = function() { state.showDevices = !state.showDevices; state.showRecords = false; state.showCandidateManager = false; render(); };
+      if (toggleDevices) toggleDevices.onclick = function() { state.showDevices = !state.showDevices; state.showRecords = false; state.showCandidateManager = false; state.showSettings = false; render(); };
 
       var toggleCandidates = document.getElementById('toggleCandidates');
-      if (toggleCandidates) toggleCandidates.onclick = function() { state.showCandidateManager = !state.showCandidateManager; state.showRecords = false; state.showDevices = false; render(); };
+      if (toggleCandidates) toggleCandidates.onclick = function() { state.showCandidateManager = !state.showCandidateManager; state.showRecords = false; state.showDevices = false; state.showSettings = false; render(); };
 
       var exportBtn = document.getElementById('exportBtn');
       if (exportBtn) exportBtn.onclick = exportCSV;
@@ -617,13 +825,45 @@
         state.showRecords = false;
         state.showDevices = false;
         state.showCandidateManager = false;
+        state.showSettings = false;
         state.hasVoted = checkDeviceVoted();
         state.page = state.hasVoted ? 'voted' : 'voting'; 
         render(); 
       };
 
+      // 設定相關
+      var settingsTitle = document.getElementById('settingsTitle');
+      if (settingsTitle) {
+        settingsTitle.oninput = function(e) { state.settingsTitle = e.target.value; };
+      }
+
+      var settingsMaxVotes = document.getElementById('settingsMaxVotes');
+      if (settingsMaxVotes) {
+        settingsMaxVotes.oninput = function(e) { state.settingsMaxVotes = e.target.value; };
+      }
+
+      var saveSettingsBtn = document.getElementById('saveSettingsBtn');
+      if (saveSettingsBtn) saveSettingsBtn.onclick = saveSettings;
+
+      var newRoundBtn = document.getElementById('newRoundBtn');
+      if (newRoundBtn) newRoundBtn.onclick = startNewRound;
+
+      var resetRoundBtn = document.getElementById('resetRoundBtn');
+      if (resetRoundBtn) resetRoundBtn.onclick = resetToFirstRound;
+
+      // 候選人管理
       var addCandidateBtn = document.getElementById('addCandidateBtn');
       if (addCandidateBtn) addCandidateBtn.onclick = addCandidate;
+
+      var setAllActiveBtn = document.getElementById('setAllActiveBtn');
+      if (setAllActiveBtn) setAllActiveBtn.onclick = function() { setAllCandidatesActive(true); };
+
+      var setAllInactiveBtn = document.getElementById('setAllInactiveBtn');
+      if (setAllInactiveBtn) setAllInactiveBtn.onclick = function() { setAllCandidatesActive(false); };
+
+      document.querySelectorAll('.toggleActiveBtn').forEach(function(btn) {
+        btn.onclick = function() { toggleCandidateActive(parseInt(btn.getAttribute('data-id'))); };
+      });
 
       document.querySelectorAll('.editCandidateBtn').forEach(function(btn) {
         btn.onclick = function() { editCandidate(parseInt(btn.getAttribute('data-id'))); };
